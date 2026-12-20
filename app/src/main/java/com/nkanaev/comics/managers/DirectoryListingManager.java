@@ -38,10 +38,12 @@ public class DirectoryListingManager {
 
     public String getDirectoryDisplayAtIndex(int idx) {
         File comicDir = getComicAtIndex(idx).getFile().getParentFile();
+        if (comicDir == null)
+            return "";
 
         if (comicDir.equals(mLibraryDir)) {
             return "~ (" + comicDir.getName() + ")";
-        } else if (comicDir.getParentFile().equals(mLibraryDir)) {
+        } else if (comicDir.getParentFile() != null && comicDir.getParentFile().equals(mLibraryDir)) {
             return comicDir.getName();
         } else {
             File current = comicDir;

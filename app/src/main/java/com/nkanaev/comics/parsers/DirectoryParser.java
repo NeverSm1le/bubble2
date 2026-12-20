@@ -34,7 +34,7 @@ public class DirectoryParser extends AbstractParser {
         File[] files = dir.listFiles();
         mFiles = new ArrayList<>();
         if (files != null) {
-            for (File f : dir.listFiles()) {
+            for (File f : files) {
                 if (f.isFile() && Utils.isImage(f.getName())) {
                     mFiles.add(f);
                 }

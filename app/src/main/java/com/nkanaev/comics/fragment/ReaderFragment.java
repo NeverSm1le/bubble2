@@ -25,6 +25,7 @@ import android.widget.ImageButton;
 import android.widget.ImageView;
 import android.widget.SeekBar;
 import android.widget.TextView;
+import android.widget.Toast;
 import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.annotation.NonNull;
@@ -191,11 +192,18 @@ public class ReaderFragment extends Fragment implements View.OnTouchListener {
             } else if (mode == Mode.MODE_LIBRARY) {
                 int comicId = bundle.getInt(PARAM_HANDLER);
                 mComic = Storage.getStorage(getActivity()).getComic(comicId);
+                // library entry already removed (e.g. file deleted externally and library updated)
+                if (mComic == null)
+                    throw new IOException(getString(R.string.warning_missing_file));
                 mFile = mComic.getFile();
+                if (mFile == null || !mFile.exists())
+                    throw new IOException(getString(R.string.warning_missing_file));
 
                 mParser = ParserFactory.create(mFile);
             } else if (mode == Mode.MODE_BROWSER) {
                 mFile = (File) bundle.getSerializable(PARAM_HANDLER);
+                if (mFile == null || !mFile.exists())
+                    throw new IOException(getString(R.string.warning_missing_file));
                 mParser = ParserFactory.create(mFile);
             }
         } catch (Exception e) {
@@ -1284,6 +1292,13 @@ public class ReaderFragment extends Fragment implements View.OnTouchListener {
     private void confirmSwitch(Comic newComic, int titleRes) {
         if (newComic == null)
             return;
+
+        // next/previous file might have been deleted externally, don't switch into a dead end
+        File newFile = newComic.getFile();
+        if (newFile == null || !newFile.exists()) {
+            Toast.makeText(getActivity(), R.string.warning_missing_file, Toast.LENGTH_SHORT).show();
+            return;
+        }
 
         if (alertDialog != null && alertDialog.isShowing())
             return;

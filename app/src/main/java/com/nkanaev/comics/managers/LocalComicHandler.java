@@ -23,47 +23,77 @@ public class LocalComicHandler extends RequestHandler {
 
     @Override
     public boolean canHandleRequest(Request request) {
-        return HANDLER_URI.equals(request.uri.getScheme());
+        return request != null && request.uri != null && HANDLER_URI.equals(request.uri.getScheme());
     }
 
     @Override
     public Result load(Request request, int networkPolicy) throws IOException {
-        int pageNum = Integer.parseInt(request.uri.getFragment());
+        String fragment = request.uri.getFragment();
+        if (fragment == null || fragment.isEmpty())
+            throw new IOException("Missing page number in uri: " + request.uri);
+
+        final int pageNum;
+        try {
+            pageNum = Integer.parseInt(fragment);
+        } catch (NumberFormatException e) {
+            throw new IOException("Invalid page number in uri: " + request.uri, e);
+        }
+
         InputStream stream = mParser.getPage(pageNum);
+        if (stream == null)
+            throw new IOException("Null stream for page " + pageNum);
 
         BitmapFactory.Options options = new BitmapFactory.Options();
         options.inJustDecodeBounds = true;
-        BitmapFactory.decodeStream(stream, null, options);
-        Utils.close(stream);
+        try {
+            BitmapFactory.decodeStream(stream, null, options);
+        } finally {
+            Utils.close(stream);
+        }
         int w = options.outWidth;
         int h = options.outHeight;
-        String id = w+"x"+h;
+        String id = w + "x" + h;
         int maxMemorySize = Utils.bitmapMaxMemorySize();
 
         options = new BitmapFactory.Options();
         // dying on mangastrips with GL error, max texture size?
-        if (false && Utils.isOreoOrLater() && Math.max(w,h) <= Utils.glMaxTextureSize())
+        if (false && Utils.isOreoOrLater() && Math.max(w, h) <= Utils.glMaxTextureSize())
             options.inPreferredConfig = Bitmap.Config.HARDWARE;
         // assuming default 4byte Bitmap.Config.ARGB_8888
-        if (maxMemorySize > 0 && (long)w * h * 4 > maxMemorySize) {
+        if (maxMemorySize > 0 && (long) w * h * 4 > maxMemorySize) {
             // check if resample is needed assuming 4byte Bitmap.Config.ARGB_4444
             int inSampleSize = 1;
-            while ((long)w * h * 4 > maxMemorySize) {
+            while ((long) w * h * 4 > maxMemorySize) {
                 inSampleSize *= 2;
                 h /= 2;
                 w /= 2;
             }
             options.inSampleSize = inSampleSize;
-            Log.d("inSampleSize "+id, String.valueOf(inSampleSize));
+            Log.d("inSampleSize " + id, String.valueOf(inSampleSize));
         }
 
         stream = mParser.getPage(pageNum);
-        Bitmap result = BitmapFactory.decodeStream(stream, null, options);
+        if (stream == null)
+            throw new IOException("Null stream for page " + pageNum);
+
+        Bitmap result;
+        try {
+            result = BitmapFactory.decodeStream(stream, null, options);
+        } finally {
+            Utils.close(stream);
+        }
+
+        // Throw IOException on corrupt/unreadable page so Picasso triggers onBitmapFailed cleanly.
+        if (result == null) {
+            throw new IOException("Failed to decode bitmap for page " + pageNum);
+        }
         if (Utils.isKitKatOrLater()) {
             int m = result.getAllocationByteCount();
             Log.d("alloc " + id, String.valueOf(m));
         }
-        Log.d("config "+id, result.getConfig().toString());
+        // Bitmap.getConfig() can return null (e.g. HARDWARE or unusual formats).
+        Bitmap.Config config = result.getConfig();
+        Log.d("config " + id, config != null ? config.toString() : "null");
 /*
         Bitmap oldResult = result;
         // make extra sure result ist 565
@@ -72,7 +102,6 @@ public class LocalComicHandler extends RequestHandler {
             Utils.close(oldResult);
         }
 */
-        Utils.close(stream);
         return new Result(result, Picasso.LoadedFrom.DISK);
         //return new Result(Okio.source(stream), Picasso.LoadedFrom.DISK);
     }

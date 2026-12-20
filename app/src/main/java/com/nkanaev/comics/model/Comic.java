@@ -39,6 +39,10 @@ public class Comic implements Comparable {
         return mNumPages;
     }
 
+    public void setTotalPages(int numPages) {
+        mNumPages = numPages;
+    }
+
     public void setCurrentPage(int page) {
         mShelf.bookmarkPage(getId(), page);
         mCurrentPage = page;
@@ -46,6 +50,10 @@ public class Comic implements Comparable {
 
     public String getType() {
         return mType;
+    }
+
+    public void setType(String type) {
+        mType = type;
     }
 
     public Long getUpdatedAt() {

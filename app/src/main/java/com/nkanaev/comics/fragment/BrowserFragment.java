@@ -32,6 +32,8 @@ public class BrowserFragment extends Fragment
     private ListView mListView;
     private File mCurrentDir;
     private final File mRootDir = new File("/");
+    // true if mSubdirs[0] is the '..' entry pointing to the parent folder
+    private boolean mHasParentEntry = false;
     private File[] mSubdirs = new File[]{};
     private SwipeRefreshLayout mRefreshLayout;
 
@@ -91,6 +93,15 @@ public class BrowserFragment extends Fragment
     }
 
     private void setCurrentDirectory(File dir) {
+        // the folder might be gone (deleted externally, unmounted storage, bad saved state):
+        // walk up to the nearest existing parent instead of failing later on null values
+        while (dir != null && !dir.exists())
+            dir = dir.getParentFile();
+        if (dir == null)
+            dir = Environment.getExternalStorageDirectory();
+        if (dir == null)
+            dir = mRootDir;
+
         mCurrentDir = dir;
         ArrayList<File> subDirs = new ArrayList<>();
 
@@ -130,9 +141,12 @@ public class BrowserFragment extends Fragment
             }
         });
 
-        // add '..' to top
-        if (!mCurrentDir.getAbsolutePath().equals(mRootDir.getAbsolutePath())) {
-            subDirs.add(0,mCurrentDir.getParentFile());
+        // add '..' to top, only if there is a parent folder
+        mHasParentEntry = false;
+        File parentDir = mCurrentDir.getParentFile();
+        if (parentDir != null && !mCurrentDir.getAbsolutePath().equals(mRootDir.getAbsolutePath())) {
+            subDirs.add(0, parentDir);
+            mHasParentEntry = true;
         }
 
         mSubdirs = subDirs.toArray(new File[subDirs.size()]);
@@ -142,16 +156,28 @@ public class BrowserFragment extends Fragment
         }
 
         //mDirTextView.setText(dir.getAbsolutePath());
-        ((MainActivity)getActivity()).setSubTitle(dir.getAbsolutePath());
+        if (getActivity() instanceof MainActivity)
+            ((MainActivity) getActivity()).setSubTitle(mCurrentDir.getAbsolutePath());
     }
 
     @Override
     public void onItemClick(AdapterView<?> parent, View view, int position, long id) {
+        if (mSubdirs == null || position < 0 || position >= mSubdirs.length)
+            return;
         File file = mSubdirs[position];
+        if (file == null)
+            return;
 
         // folders can be opened via long click below
         if (file.isDirectory()) {
             setCurrentDirectory(file);
+            return;
+        }
+
+        // file was deleted or moved externally: tell the user and refresh the listing
+        if (!file.exists()) {
+            Toast.makeText(getActivity(), R.string.warning_missing_file, Toast.LENGTH_SHORT).show();
+            setCurrentDirectory(mCurrentDir);
             return;
         }
 
@@ -163,15 +189,17 @@ public class BrowserFragment extends Fragment
 
     @Override
     public boolean onItemLongClick(AdapterView<?> parent, View view, int position, long id) {
+        if (mSubdirs == null || position < 0 || position >= mSubdirs.length)
+            return true;
         File file = mSubdirs[position];
 
-        if (!file.isDirectory())
+        if (file == null || !file.isDirectory())
             return true;
 
         // check if directory is folder-based comic
         try {
             Parser p = ParserFactory.create(file);
-            if (p.numPages() < 1)
+            if (p == null || p.numPages() < 1)
                 return true;
         } catch (Exception e) {
             // TODO: not rly expecting an exception here
@@ -285,7 +313,7 @@ public class BrowserFragment extends Fragment
             File file = mSubdirs[position];
             TextView textView = (TextView) convertView.findViewById(R.id.directory_row_text);
 
-            if (position == 0 && !mCurrentDir.getAbsolutePath().equals(mRootDir.getAbsolutePath())) {
+            if (position == 0 && mHasParentEntry) {
                 textView.setText("..");
             } else {
                 textView.setText(file.getName());

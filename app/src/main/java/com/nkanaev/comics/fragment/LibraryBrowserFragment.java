@@ -57,7 +57,8 @@ import java.util.*;
 public class LibraryBrowserFragment extends Fragment
         implements SearchView.OnQueryTextListener,
         SwipeRefreshLayout.OnRefreshListener,
-        UpdateHandlerTarget {
+        UpdateHandlerTarget,
+        LocalCoverHandler.OnComicUpdatedListener {
     public static final String PARAM_PATH = "browserCurrentPath";
     private static final String STATE_SEARCH = "search_string";
 
@@ -99,7 +100,8 @@ public class LibraryBrowserFragment extends Fragment
     @Override
     public void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        mPath = getArguments().getString(PARAM_PATH);
+        Bundle args = getArguments();
+        mPath = args != null ? args.getString(PARAM_PATH) : null;
         // restore search value
         if (savedInstanceState != null)
             mFilterSearch = savedInstanceState.getString(STATE_SEARCH,"");
@@ -114,6 +116,11 @@ public class LibraryBrowserFragment extends Fragment
             for (Constants.SortMode mode : Constants.SortMode.values()) {
                 if (savedSortMode != mode.id)
                     continue;
+                // creationTime relies on java.nio.file.Files (API 26+); fall back on older SDKs.
+                if (!Utils.isOreoOrLater()
+                        && (mode == Constants.SortMode.CREATION_ASC || mode == Constants.SortMode.CREATION_DESC)) {
+                    break;
+                }
                 mSort = mode.resId;
                 break;
             }
@@ -164,10 +171,15 @@ public class LibraryBrowserFragment extends Fragment
         mRefreshLayout.setOnRefreshListener(this);
         mRefreshLayout.setEnabled(true);
 
-        File path = new File(getArguments().getString(PARAM_PATH));
-        getActivity().setTitle(path.getName());
-        ((MainActivity) getActivity()).setSubTitle(Utils.appendSlashIfMissing(path.getPath()));
-        mPicasso = ((MainActivity) getActivity()).getPicasso();
+        MainActivity activity = (MainActivity) getActivity();
+        if (mPath != null && activity != null) {
+            File path = new File(mPath);
+            activity.setTitle(path.getName());
+            activity.setSubTitle(Utils.appendSlashIfMissing(path.getPath()));
+        }
+        if (activity != null) {
+            mPicasso = activity.getPicasso();
+        }
 
         return view;
     }
@@ -176,12 +188,14 @@ public class LibraryBrowserFragment extends Fragment
     public void onResume() {
         getComics();
         Scanner.getInstance().addUpdateHandler(mUpdateHandler);
+        LocalCoverHandler.addComicUpdatedListener(this);
         setLoading(Scanner.getInstance().isRunning());
         super.onResume();
     }
 
     @Override
     public void onPause() {
+        LocalCoverHandler.removeComicUpdatedListener(this);
         Scanner.getInstance().removeUpdateHandler(mUpdateHandler);
         setLoading(false);
         super.onPause();
@@ -235,24 +249,29 @@ public class LibraryBrowserFragment extends Fragment
 
         // attach extralongclicklistener after itemview is created
         final int mRefreshItemId = mRefreshItem.getItemId();
-        final androidx.appcompat.widget.Toolbar toolbar = ((MainActivity) getActivity()).getToolbar();
-        toolbar.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
-            @Override
-            public void onLayoutChange(View view, int i, int i1, int i2, int i3, int i4, int i5, int i6, int i7) {
-                if (view.getId() != toolbar.getId()) return;
+        MainActivity activity = (MainActivity) getActivity();
+        final androidx.appcompat.widget.Toolbar toolbar = activity != null ? activity.getToolbar() : null;
+        if (toolbar != null) {
+            toolbar.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
+                @Override
+                public void onLayoutChange(View view, int i, int i1, int i2, int i3, int i4, int i5, int i6, int i7) {
+                    if (view.getId() != toolbar.getId()) return;
 
-                View itemView = view.findViewById(mRefreshItemId);
-                if (itemView == null) return;
+                    View itemView = view.findViewById(mRefreshItemId);
+                    if (itemView == null) return;
 
-                Utils.addExtraLongOnClickAction(itemView, new Runnable() {
-                    @Override
-                    public void run() {
-                        onRefresh(true);
-                    }
-                });
-                view.removeOnLayoutChangeListener(this);
-            }
-        });
+                    Utils.addExtraLongOnClickAction(itemView, new Runnable() {
+                        @Override
+                        public void run() {
+                            if (isAdded()) {
+                                onRefresh(true);
+                            }
+                        }
+                    });
+                    view.removeOnLayoutChangeListener(this);
+                }
+            });
+        }
 
         // switch refresh icon
         setLoading(Scanner.getInstance().isRunning());
@@ -318,6 +337,9 @@ public class LibraryBrowserFragment extends Fragment
 
         // sorting
         if (item.getItemId() == R.id.sort) {
+            MainActivity activity = (MainActivity) getActivity();
+            if (activity == null)
+                return true;
             // apparently you need to implement custom layout submenus yourself
             View popupView = getLayoutInflater().inflate(R.layout.layout_librarybrowser_sort, null);
             // show header conditionally
@@ -331,7 +353,7 @@ public class LibraryBrowserFragment extends Fragment
                 popupView.findViewById(R.id.sort_creation_divider).setVisibility(View.GONE);
             }
 
-            @StyleRes int theme = ((MainActivity) getActivity()).getToolbar().getPopupTheme();
+            @StyleRes int theme = activity.getToolbar().getPopupTheme();
             @ColorInt int normal = Utils.getThemeColor(androidx.appcompat.R.attr.colorControlNormal, theme);
             @ColorInt int active = Utils.getThemeColor(androidx.appcompat.R.attr.colorControlActivated, theme);
 
@@ -390,11 +412,11 @@ public class LibraryBrowserFragment extends Fragment
             yOffset = Math.round(30 * dp);
             // API21+ place submenu popups below status+actionbar
             if (Utils.isLollipopOrLater()) {
-                yOffset = Math.round(17 * dp) + ((MainActivity) getActivity()).getToolbar().getHeight();
+                yOffset = Math.round(17 * dp) + activity.getToolbar().getHeight();
                 popupWindow.setElevation(16);
             }
             // show at location
-            popupWindow.showAtLocation(getActivity().getWindow().getDecorView(), Gravity.TOP | Gravity.RIGHT, xOffset, yOffset);
+            popupWindow.showAtLocation(activity.getWindow().getDecorView(), Gravity.TOP | Gravity.RIGHT, xOffset, yOffset);
             return true;
         }
 
@@ -433,8 +455,12 @@ public class LibraryBrowserFragment extends Fragment
     private void updateColors() {
         if (false) return;
 
+        MainActivity activity = (MainActivity) getActivity();
+        if (activity == null || activity.getToolbar() == null)
+            return;
+
         // fetch styling
-        @StyleRes int theme = ((MainActivity) getActivity()).getToolbar().getPopupTheme();
+        @StyleRes int theme = activity.getToolbar().getPopupTheme();
         @ColorInt int normal = Utils.getThemeColor(androidx.appcompat.R.attr.colorControlNormal, theme);
         @ColorInt int active = Utils.getThemeColor(androidx.appcompat.R.attr.colorControlActivated, theme);
 
@@ -486,19 +512,23 @@ public class LibraryBrowserFragment extends Fragment
     }
 
     public void openComic(Comic comic) {
+        android.app.Activity activity = getActivity();
+        if (activity == null || comic == null)
+            return;
+
         if (!comic.getFile().exists()) {
             Toast.makeText(
-                    getActivity(),
+                    activity,
                     R.string.warning_missing_file,
                     Toast.LENGTH_SHORT).show();
             return;
         }
 
-        Intent intent = new Intent(getActivity(), ReaderActivity.class);
+        Intent intent = new Intent(activity, ReaderActivity.class);
         intent.putExtra(ReaderFragment.PARAM_HANDLER, comic.getId());
         intent.putExtra(ReaderFragment.PARAM_MODE, ReaderFragment.Mode.MODE_LIBRARY);
         startActivity(intent);
-        Utils.disablePendingTransition(getActivity());
+        Utils.disablePendingTransition(activity);
     }
 
     private void refreshAdapter() {
@@ -509,8 +539,12 @@ public class LibraryBrowserFragment extends Fragment
     }
 
     private void getComics() {
+        Context context = getContext();
+        if (context == null)
+            return;
+
         //mCacheStamp = Long.valueOf(System.currentTimeMillis());
-        mComics = Storage.getStorage(getActivity()).listComics(mPath);
+        mComics = Storage.getStorage(context).listComics(mPath);
         mAllItems = filterList(mComics);
         mRecentItems = findRecents(mAllItems);
         limitRecents(calculateNumColumns());
@@ -644,6 +678,8 @@ public class LibraryBrowserFragment extends Fragment
                 }
 
                 private long creationTime(File f) {
+                    if (!Utils.isOreoOrLater() || f == null)
+                        return 0;
                     try {
                         FileTime creationTime = (FileTime) Files.getAttribute(f.toPath(), "creationTime");
                         return creationTime.toMillis();
@@ -662,6 +698,8 @@ public class LibraryBrowserFragment extends Fragment
                 }
 
                 private long creationTime(File f) {
+                    if (!Utils.isOreoOrLater() || f == null)
+                        return 0;
                     try {
                         FileTime creationTime = (FileTime) Files.getAttribute(f.toPath(), "creationTime");
                         return creationTime.toMillis();
@@ -800,8 +838,12 @@ public class LibraryBrowserFragment extends Fragment
     }
 
     private int calculateNumColumns() {
-        int deviceWidth = Utils.getDeviceWidth(getActivity());
-        int columnWidth = getActivity().getResources().getInteger(R.integer.grid_comic_column_width);
+        Context context = getContext();
+        if (context == null)
+            return 3;
+
+        int deviceWidth = Utils.getDeviceWidth(context);
+        int columnWidth = context.getResources().getInteger(R.integer.grid_comic_column_width);
 
         int cols = Math.round((float) deviceWidth / columnWidth);
         return cols > 3 ? cols : 3;
@@ -826,9 +868,13 @@ public class LibraryBrowserFragment extends Fragment
     }
 
     private void onRefresh(boolean refreshAll) {
+        Context context = getContext();
+        if (context == null || !isAdded() || mPath == null)
+            return;
+
         setLoading(true);
         String msg = getResources().getString(refreshAll ? R.string.reload_msg_slow : R.string.reload_msg_fast);
-        Toast.makeText(getActivity(), msg, Toast.LENGTH_SHORT).show();
+        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show();
         Scanner.getInstance().scanLibrary(new File(mPath), refreshAll);
     }
 
@@ -836,19 +882,38 @@ public class LibraryBrowserFragment extends Fragment
     }
 
     public void refreshLibraryFinished() {
+        if (!isAdded() || getContext() == null)
+            return;
+
         getComics();
         setLoading(false);
     }
 
+    @Override
+    public void onComicUpdated(int comicId, String type, int numPages) {
+        if (!isAdded() || mComics == null)
+            return;
+
+        for (Comic c : mComics) {
+            if (c.getId() == comicId) {
+                c.setType(type);
+                c.setTotalPages(numPages);
+                if (mComicListView != null && mComicListView.getAdapter() instanceof ComicGridAdapter) {
+                    ((ComicGridAdapter) mComicListView.getAdapter()).notifyItemChanged(c);
+                }
+                break;
+            }
+        }
+    }
+
     private void setLoading(boolean isLoading) {
-        if (isLoading) {
-            mRefreshLayout.setRefreshing(true);
-            if (mRefreshItem != null)
-                mRefreshItem.setIcon(ContextCompat.getDrawable(getContext(), R.drawable.ic_refresh_stop_24));
-        } else {
-            if (mRefreshItem != null)
-                mRefreshItem.setIcon(ContextCompat.getDrawable(getContext(), R.drawable.ic_refresh_24));
-            mRefreshLayout.setRefreshing(false);
+        Context context = getContext();
+        if (mRefreshLayout != null) {
+            mRefreshLayout.setRefreshing(isLoading);
+        }
+        if (mRefreshItem != null && context != null) {
+            int iconRes = isLoading ? R.drawable.ic_refresh_stop_24 : R.drawable.ic_refresh_24;
+            mRefreshItem.setIcon(ContextCompat.getDrawable(context, iconRes));
         }
     }
 
@@ -1052,18 +1117,18 @@ public class LibraryBrowserFragment extends Fragment
         }
 
         public void setupComic(Comic comic) {
+            if (comic == null)
+                return;
+
             mComic = comic;
             Uri uri = LocalCoverHandler.getComicCoverUri(comic);
-            //Long lastCacheStamp = mCache.get(uri);
-            //if (lastCacheStamp != null && !lastCacheStamp.equals(mCacheStamp))
-            //mPicasso.invalidate(uri);
-            mPicasso.load(uri).into(mComicImageView);
-            //mCache.put(uri, mCacheStamp);
+            if (mPicasso != null) {
+                mPicasso.load(uri).into(mComicImageView);
+            }
 
-            // reload comic (in case it was updated by the cover loading)
-            comic = Storage.getStorage(getContext()).getComic(comic.getId());
+            // Use the in-memory Comic directly instead of querying SQLite per bind (avoids UI-thread N+1 and null-row NPEs).
             File file = comic.getFile();
-            mTitleTextView.setText(file!=null?file.getName():"null");
+            mTitleTextView.setText(file != null ? file.getName() : "null");
             String totalPages = comic.getTotalPages() < 1 ? "?" : Integer.toString(comic.getTotalPages());
             mPagesTextView.setText(Integer.toString(comic.getCurrentPage()) + '/' + totalPages);
         }
@@ -1072,21 +1137,27 @@ public class LibraryBrowserFragment extends Fragment
         public void onCreateContextMenu(ContextMenu menu,
                                         View v,
                                         ContextMenu.ContextMenuInfo menuInfo) {
-            getActivity().getMenuInflater().inflate(R.menu.browser_context, menu);
+            android.app.Activity activity = getActivity();
+            if (activity == null)
+                return;
+            activity.getMenuInflater().inflate(R.menu.browser_context, menu);
             menu.findItem(R.id.reset).setOnMenuItemClickListener(this);
         }
 
         @Override
         public boolean onMenuItemClick(@NonNull MenuItem item) {
-            if (mComic == null)
+            Context context = getContext();
+            if (mComic == null || context == null)
                 return false;
 
             // just one menu item reset just now
-            Storage.getStorage(getContext()).resetBook(mComic.getId());
+            Storage.getStorage(context).resetBook(mComic.getId());
             Utils.deleteCoverCacheFile(mComic);
             // invalidate picasso cache for cover
-            Uri uri = LocalCoverHandler.getComicCoverUri(mComic);
-            mPicasso.invalidate(uri);
+            if (mPicasso != null) {
+                Uri uri = LocalCoverHandler.getComicCoverUri(mComic);
+                mPicasso.invalidate(uri);
+            }
             // reload (remove from recents)
             getComics();
 
